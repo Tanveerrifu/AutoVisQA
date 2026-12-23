@@ -93,6 +93,7 @@ Precedence: INCONSISTENT > SUSPECT > UNVERIFIED > CONSISTENT.
 | `python -m cohort.run` / `cohort.compare` | Collects real applications: checks out git versions, starts each one, captures in several browsers and sessions, pairs them, and writes blank sheets for human labelling ([docs/COHORT.md](docs/COHORT.md)) |
 | `bash scripts/reproduce.sh` | One command: tests, benchmark, all methods, dev selection, freeze, held-out tables |
 | `.github/actions/evl-audit` | CI step that audits two sessions, writes a Markdown summary to the job page, and fails by policy |
+| `.github/workflows/visual-check.yml` | Run the whole process on GitHub from just a URL (Actions tab, Run workflow) |
 
 A minimal end-to-end run:
 
@@ -294,7 +295,45 @@ pip install -r requirements.txt
 | `RECAPTURE` / `RECAPTURE_WAIT` | maximum re-shots while not ready; wait in ms | 0 / 2000 |
 | `REPEAT` | A/A captures per page (1..20) | 1 |
 | `BROWSER` | `chrome` or `firefox` | `chrome` |
+| `OUTPUT_DIR` | where sessions are written | `../results` |
 | `WAIT_TIME`, `MAX_DEPTH`, `SCREENSHOT_LIMIT` | settle wait in ms, link depth, page cap | 30000, 3, 20 |
+
+**From just a URL (GitHub Actions)**
+
+In the repository's **Actions** tab, choose **Visual check**, then **Run workflow**, paste the URL and
+run it. Only check sites you are allowed to test. The workflow
+([.github/workflows/visual-check.yml](.github/workflows/visual-check.yml)) runs everything:
+
+1. Installs Node, Python and the browser.
+2. **Baseline:** on the first run for a URL and browser, it captures a baseline with 3 A/A repeats and
+   keeps it in the Actions cache. Later runs reuse that baseline; tick *new_baseline* after an
+   intended change.
+3. **Current capture:** captures the site again, with bounded recapture while pages are not ready.
+4. **Compare:** pixel diff (v5) and SSIM.
+5. **Audit:** evidence audit with capture evidence required.
+6. **Noise review:** builds the noise-review page from the A/A repeats.
+7. **Report:** writes a per-page table (evidence state, reasons, changed %, SSIM) to the job summary,
+   and uploads everything as an artifact (`out/summary.md`, `run.json`, `audit.json`, diffs, SSIM,
+   both sessions, `noise_review/index.html`, the baseline).
+8. **Fail or pass** by the chosen policy.
+
+On the first run the baseline is only minutes old, so that run is an A/A check: it shows the site's
+own instability, not regressions.
+
+| Input | Meaning | Default |
+|---|---|---|
+| `url` | site to check | required |
+| `max_pages` / `max_depth` | pages to capture; link depth from the URL (0 = only this page) | 10 / 1 |
+| `browser` | `chrome` or `firefox` | `chrome` |
+| `new_baseline` | capture a fresh baseline | off |
+| `policy` | `fail-on-inconsistent`, `require-complete` or `none` | `fail-on-inconsistent` |
+
+Cached baselines are deleted by GitHub after 7 days without use. The artifact keeps a copy for 30
+days.
+
+The same steps run locally with `bash scripts/visual_check.sh <url>`. Its settings are environment
+variables: `MAX_PAGES`, `MAX_DEPTH`, `BROWSER`, `WAIT_MS`, `REPEAT`, `RECAPTURE`, `NEW_BASELINE`,
+`POLICY`, and `AVQ_WORK` (default `avq-work/`).
 
 **Everyday use: capture, compare, audit**
 
@@ -411,6 +450,7 @@ See [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) and
 | `benchmark/`, `experiments/` | Synthetic benchmark, all methods, selection, freeze, tables |
 | `cohort/` | Natural-cohort collection over git versions and browsers |
 | `scripts/reproduce.sh`, `Dockerfile`, `CITATION.cff` | Replication package |
+| `scripts/visual_check.sh`, `.github/workflows/visual-check.yml` | Full check of a site from just its URL (local or GitHub Actions) |
 | `docs/`, `paper/` | Contract, benchmark, cohort and idea docs; research plan and readiness status |
 | `tests/` | Unit and paper-regression tests |
 | `results/paper-iccit2026/1526.pdf` | Camera-ready paper |

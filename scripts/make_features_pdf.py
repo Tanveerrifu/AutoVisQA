@@ -127,6 +127,7 @@ s += [P("Q1-plan coding items (December 2026)", H2)] + bullets([
     "<b>Dev, freeze, test</b>: settings selected on development applications, frozen with hashes of configuration, selection and dev data (" + mono("experiments.freeze") + "); the test stage refuses to run otherwise.",
     "<b>Sensitivity and cost</b> tables: pixel threshold, readiness quiet limit, A/A mode, repeats and radius; seconds per page for every stage.",
     "<b>Natural-cohort harness</b> (" + mono("cohort/") + "): checks out git versions in worktrees, starts each, captures several sessions and browsers, pairs them, writes blank label sheets.",
+    "<b>Check from a URL</b>: " + mono(".github/workflows/visual-check.yml") + " and " + mono("scripts/visual_check.sh") + " run the whole process from just a URL.",
     "<b>Replication package</b>: " + mono("scripts/reproduce.sh") + " (one command), " + mono("Dockerfile") + ", " + mono("CITATION.cff") + "; CI workflow for all suites and an audit action."])
 
 s += [P("4. The capture contract in detail", H1),
@@ -197,6 +198,7 @@ pip install -r requirements.txt""", Code),
              ["RECAPTURE / RECAPTURE_WAIT", "max re-shots while not ready; wait in ms", "0 / 2000"],
              ["REPEAT", "A/A captures per page (1..20)", "1"],
              ["BROWSER", "chrome or firefox", "chrome"],
+             ["OUTPUT_DIR", "where sessions are written", "../results"],
              ["WAIT_TIME, MAX_DEPTH, SCREENSHOT_LIMIT", "settle wait ms, link depth, page cap", "30000, 3, 20"]], [52, 92, 32]),
       Spacer(1, 6),
       P("<b>Everyday use</b>: capture, compare, audit:", B),
@@ -209,6 +211,10 @@ python3 -m evl audit --ref "results/mysite-<date1>" --cur "results/mysite-<date2
   --records results/visual_diffs_v5/mysite/visual_diff_summary.json \\
   --require-capture-evidence --require-complete --out audit.json --markdown audit.md
 python3 -m evl noise --session "results/mysite-<date1>" --out noise_review   # needs REPEAT>=2""", Code),
+      P("<b>From just a URL</b>: on GitHub open Actions, then <i>Visual check</i>, then <i>Run workflow</i>, and paste the URL. It installs the tools, keeps a baseline per URL and browser "
+        "(first run: captured with A/A repeats, so that run is an A/A check), captures again with bounded recapture, runs the pixel diff, SSIM, the audit and the noise review, "
+        "writes a per-page table to the job summary and uploads everything as an artifact. Inputs: url, max_pages (10), max_depth (1), browser, new_baseline, policy. Locally:", B),
+      Preformatted("""bash scripts/visual_check.sh https://your.app      # results in avq-work/out/summary.md""", Code),
       P("<b>Synthetic benchmark and all tables</b>:", B),
       Preformatted("""python3 -m benchmark.build --apps 4 --force          # ~25 min, real browsers
 python3 -m experiments.run                           # -> experiments/out/units.json
@@ -236,7 +242,7 @@ AVQ_BROWSER_TESTS=1 python3 -m unittest tests.test_cohort        # real Chrome +
              ["benchmark/", "sites.py (local apps), build.py (captures, faults, verification, comparators), annotations.py"],
              ["experiments/", "run.py, detectors.py, tables.py, freeze.py, stats.py, config.json"],
              ["cohort/", "run.py (collect from git versions), compare.py (pair, compare, label sheets)"],
-             ["scripts/, Dockerfile", "reproduce.sh, make_features_pdf.py; reproduction image"],
+             ["scripts/, Dockerfile", "reproduce.sh, visual_check.sh, make_features_pdf.py; reproduction image"],
              ["tests/", "Python tests incl. shared fixtures in tests/fixtures/capture_contract.json"],
              ["docs/, paper/", "evidence contract, benchmark, cohort, A/A idea; research plan, claim map, protocol, readiness"]], [36, 140])]
 

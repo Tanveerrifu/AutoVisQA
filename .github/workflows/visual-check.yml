@@ -1,0 +1,131 @@
+# Visual check from a URL: Actions tab -> "Visual check" -> Run workflow -> paste the URL.
+# First run for a URL captures a baseline (with A/A repeats) and compares a second capture against it;
+# later runs reuse that baseline, so they show what changed since. Everything is in the run's artifact
+# and the job summary. Only check sites you are allowed to test.
+name: Visual check
+
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: "URL to check (a site you are allowed to test)"
+        required: true
+        type: string
+      max_pages:
+        description: "Pages to capture (follows links from the URL)"
+        required: false
+        default: "10"
+        type: string
+      max_depth:
+        description: "Link depth from the URL (0 = only this page)"
+        required: false
+        default: "1"
+        type: string
+      browser:
+        description: "Browser"
+        required: false
+        default: chrome
+        type: choice
+        options: [chrome, firefox]
+      new_baseline:
+        description: "Capture a fresh baseline (use after an intended change)"
+        required: false
+        default: false
+        type: boolean
+      policy:
+        description: "When the job should fail"
+        required: false
+        default: fail-on-inconsistent
+        type: choice
+        options: [fail-on-inconsistent, require-complete, none]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: visual-check-${{ inputs.url }}-${{ inputs.browser }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      AVQ_URL: ${{ inputs.url }}
+      AVQ_WORK: ${{ github.workspace }}/avq-work
+      MAX_PAGES: ${{ inputs.max_pages }}
+      MAX_DEPTH: ${{ inputs.max_depth }}
+      BROWSER: ${{ inputs.browser }}
+      NEW_BASELINE: ${{ inputs.new_baseline }}
+      POLICY: ${{ inputs.policy }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: |
+            crawler/package-lock.json
+            analysis/package-lock.json
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install
+        run: |
+          pip install -r requirements.txt
+          (cd analysis && npm ci --ignore-scripts)
+          (cd crawler && npm ci)
+          if [ "$BROWSER" = firefox ]; then (cd crawler && npx puppeteer browsers install firefox); fi
+
+      - name: Baseline key
+        id: key
+        run: echo "key=$(printf '%s|%s' "$AVQ_URL" "$BROWSER" | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore kept baseline
+        if: ${{ !inputs.new_baseline }}
+        uses: actions/cache/restore@v4
+        with:
+          path: avq-work/baseline
+          key: avq-baseline-${{ steps.key.outputs.key }}-${{ github.run_id }}
+          restore-keys: avq-baseline-${{ steps.key.outputs.key }}-
+
+      - name: Capture, compare and audit
+        id: check
+        run: |
+          set +e
+          bash scripts/visual_check.sh "$AVQ_URL"
+          code=$?
+          echo "exit=$code" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Keep the new baseline
+        if: ${{ steps.check.outputs.baseline_state == 'new' }}
+        uses: actions/cache/save@v4
+        with:
+          path: avq-work/baseline
+          key: avq-baseline-${{ steps.key.outputs.key }}-${{ github.run_id }}
+
+      - name: Upload results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-check-${{ steps.key.outputs.key }}-${{ github.run_number }}
+          path: |
+            avq-work/out
+            avq-work/baseline
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Result
+        env:
+          CODE: ${{ steps.check.outputs.exit }}
+        run: |
+          case "$CODE" in
+            0) echo "Policy passed. See the job summary and the artifact." ;;
+            1) echo "::error::Audit policy '$POLICY' failed: some pages' evidence is not acceptable. See the job summary."; exit 1 ;;
+            *) echo "::error::The check could not run (exit ${CODE:-unknown}). See the log above and crawler.log in the artifact."; exit 1 ;;
+          esac

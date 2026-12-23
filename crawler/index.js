@@ -37,6 +37,7 @@ import { normalizeUrlV2, stateId, validLabel, evaluateReadiness, READINESS_POLIC
 // === Configuration (config.json, overridable by env) ===
 const config = JSON.parse(await fs.readFile("config.json", "utf-8"));
 config.startUrl = process.env.START_URL || config.startUrl;
+config.outputDir = process.env.OUTPUT_DIR || config.outputDir;
 config.waitTime = Number(process.env.WAIT_TIME ?? config.waitTime ?? 30000);
 config.maxDepth = Number(process.env.MAX_DEPTH ?? config.maxDepth ?? 3);
 config.screenshotLimit = Number(process.env.SCREENSHOT_LIMIT ?? config.screenshotLimit ?? 20);
@@ -135,7 +136,8 @@ async function captureEnvironment(browser, page) {
 
 // === Session state ===
 const sessionId = runLabel ? `${sanitizeFolderPart(runLabel)}-${formatTimestampFolder()}` : formatTimestampFolder();
-const baseDir = path.join(process.cwd(), config.outputDir, sessionId);
+// resolve (not join) so an absolute OUTPUT_DIR works; relative paths behave as before.
+const baseDir = path.resolve(process.cwd(), config.outputDir, sessionId);
 const imgDir = path.join(baseDir, "screenshots");
 const pdfDir = path.join(baseDir, "pdfs");
 const visited = new Set();
