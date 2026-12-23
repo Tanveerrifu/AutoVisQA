@@ -17,12 +17,8 @@ import fs from "fs";
 import path from "path";
 import crypto from "crypto";
 import { fileURLToPath } from "url";
-import { createRequire } from "module";
 import { PNG } from "pngjs";
 import pixelmatch from "pixelmatch";
-
-const require = createRequire(import.meta.url);
-const pixelmatchVersion = require("pixelmatch/package.json").version;
 
 const SESSION_PARAMS = new Set(["utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content",
   "gclid", "fbclid", "_ga", "sessionid", "sid", "ts", "cachebust"]);
@@ -83,8 +79,7 @@ export function pageMap(sessionDir) {
       const f = path.basename(String(e.screenshotPath).replace(/\\/g, "/"));
       if (!files.has(f)) continue;
       const key = e.normalizedUrl || normalizeUrl(e.url);
-      if (map.has(key)) throw new Error(`Ambiguous page identity in ${sessionDir}: ${key}`);
-      map.set(key, { file: f, url: e.url, shared: counts.get(f) > 1, stateId: e.stateId ?? null, identityPolicy: e.identityPolicy ?? null });
+      map.set(key, { file: f, url: e.url, shared: counts.get(f) > 1 });
     }
   } else {
     for (const f of files) map.set(f, { file: f, url: null, shared: false });
@@ -93,9 +88,6 @@ export function pageMap(sessionDir) {
 }
 
 export function comparePair(refPath, curPath, { threshold = 0.1, includeAA = true } = {}) {
-  if (!Number.isFinite(threshold) || threshold < 0 || threshold > 1 || typeof includeAA !== "boolean") {
-    throw new Error("threshold must be finite and in [0,1]; includeAA must be boolean");
-  }
   const ba = fs.readFileSync(refPath), bb = fs.readFileSync(curPath);
   let A = PNG.sync.read(ba), B = PNG.sync.read(bb);
   const width = Math.min(A.width, B.width), height = Math.min(A.height, B.height);
@@ -108,12 +100,6 @@ export function comparePair(refPath, curPath, { threshold = 0.1, includeAA = tru
     diffPercent: Number(((diffPixels / (width * height)) * 100).toFixed(4)),
     width, height, cropped, refSize, curSize,
     refSha256: sha256(ba), curSha256: sha256(bb),
-    comparisonContract: {
-      version: 1, backend: "pixelmatch", backendVersion: pixelmatchVersion,
-      representation: "rgba8", domain: "top-left-overlap",
-      preprocessing: "none", mask: "none", metric: "changed-pixel-count",
-      threshold, includeAA,
-    },
   };
 }
 
@@ -145,12 +131,8 @@ async function main() {
       records.push({
         normalizedUrl: key, page: c.file, refFile: r.file, curFile: c.file,
         refSession: path.basename(refDir), curSession: path.basename(curDir),
-        filenameShared: r.shared || c.shared,
-        // Declared state identity is carried only when both sessions agree; the auditor decides what it proves.
-        ...(r.stateId && r.stateId === c.stateId && r.identityPolicy === c.identityPolicy
-          ? { stateId: r.stateId, identityPolicy: r.identityPolicy } : {}),
-        ...res,
-        tool: { name: "visual_diff_v5", pixelmatch: pixelmatchVersion, threshold: a.threshold, includeAA: a.includeAA },
+        filenameShared: r.shared || c.shared, ...res,
+        tool: { name: "visual_diff_v5", pixelmatch: "5.x", threshold: a.threshold, includeAA: a.includeAA },
         createdAt: new Date().toISOString(),
       });
       console.log(`${res.diffPercent.toFixed(3).padStart(8)}%  ${key}${res.cropped ? "  (cropped)" : ""}`);

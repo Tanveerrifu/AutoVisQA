@@ -6,28 +6,6 @@ import json
 import sys
 
 from .core import Thresholds, validate_sessions
-from .audit import audit_sessions
-
-
-def _run_audit(a):
-    try:
-        rep = audit_sessions(a.ref, a.cur, a.records, pixel_tier=not a.metadata_only,
-                             capture_evidence=a.require_capture_evidence)
-        if a.out:
-            with open(a.out, "w") as f:
-                json.dump(rep, f, indent=2, allow_nan=False)
-    except (OSError, ValueError) as exc:
-        print(f"evl audit: {exc}", file=sys.stderr)
-        return 2
-    s = rep["summary"]
-    print(f"EVL audit {rep['audit_version']} — {s['identities']} identities, {s['manifest_attempts']} attempts")
-    for state, count in s["states"].items():
-        print(f"  {state:<30}{count:>6}")
-    print(f"  Complete under checks: {s['complete']}")
-    for issue in rep["issues"]:
-        print(f"  {issue['code']}")
-    inconsistent = s["states"]["INCONSISTENT"] or any(i["severity"] == "INCONSISTENT" for i in rep["issues"])
-    return int((a.require_complete and not s["complete"]) or (a.fail_on_inconsistent and bool(inconsistent)))
 
 
 def _print_summary(rep: dict) -> None:
@@ -57,16 +35,6 @@ def _print_summary(rep: dict) -> None:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="evl", description="Evidence Validation Layer for visual regression testing")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    audit = sub.add_parser("audit", help="audit evidence with explicit verification states (recommended)")
-    audit.add_argument("--ref", required=True)
-    audit.add_argument("--cur", required=True)
-    audit.add_argument("--records", help="v5 comparison records with a versioned contract")
-    audit.add_argument("--out", help="write the full JSON audit, including all attempts and records")
-    audit.add_argument("--metadata-only", action="store_true", help="skip digests and arithmetic (never complete)")
-    audit.add_argument("--require-capture-evidence", action="store_true",
-                       help="make url-v2 identity, state ids, readiness and environment evidence part of completeness")
-    audit.add_argument("--fail-on-inconsistent", action="store_true", help="exit 1 for confirmed inconsistencies")
-    audit.add_argument("--require-complete", action="store_true", help="exit 1 for any unresolved evidence or empty run")
     v = sub.add_parser("validate", help="validate two crawl sessions and (optionally) their diff records")
     v.add_argument("--ref", required=True, help="reference session folder (has summary.json, screenshots/)")
     v.add_argument("--cur", required=True, help="current session folder")
@@ -78,8 +46,6 @@ def main(argv=None) -> int:
     v.add_argument("--tau-b-kb", type=float, default=50.0)
     v.add_argument("--fail-on-invalid", action="store_true", help="exit 1 if any pair is INVALID (for CI gates)")
     a = ap.parse_args(argv)
-    if a.cmd == "audit":
-        return _run_audit(a)
 
     t = Thresholds(tau_h=a.tau_h, tau_s=a.tau_s, tau_b_bytes=int(a.tau_b_kb * 1024))
     rep = validate_sessions(a.ref, a.cur, a.records, t, pixel_tier=not a.metadata_only)

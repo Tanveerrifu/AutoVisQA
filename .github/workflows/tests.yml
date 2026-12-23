@@ -17,22 +17,9 @@ jobs:
         with: { node-version: "20" }
       - run: npm install --ignore-scripts
         working-directory: analysis
-      - run: node --test visual_diff_v5.test.mjs capture_contract.test.mjs
+      - run: node --test visual_diff_v5.test.mjs
         working-directory: analysis
       - run: npm install --ignore-scripts
         working-directory: crawler
       - run: node --test fileBase.test.mjs
         working-directory: crawler
-  interoperability:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: { python-version: "3.11" }
-      - uses: actions/setup-node@v4
-        with: { node-version: "20" }
-      - run: pip install -r requirements.txt
-      - run: npm install --ignore-scripts
-        working-directory: analysis
-      - run: python -m unittest discover -s tests -p "test_audit.py" -v
-      - run: python -m unittest discover -s tests -p "test_capture_contract.py" -v

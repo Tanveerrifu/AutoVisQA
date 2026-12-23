@@ -15,7 +15,3 @@ results/paper-iccit2026/*.pdf
 results/paper-iccit2026/*.tex
 
 Claude outputs/
-
-# Generated synthetic benchmark and experiment outputs (regenerate with benchmark/build.py)
-benchmark/out/
-experiments/out/
