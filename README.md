@@ -9,6 +9,9 @@ together with the capture archive and analysis scripts behind the paper:
 > Regression Testing,"** in *Proc. 29th International Conference on Computer and Information
 > Technology (IEEE ICCIT 2026)*. Accepted for oral presentation.
 
+For an overview of the additions on the `new-features` branch, see
+[New Features](NEW_FEATURES_README.md).
+
 ---
 
 ## Why this exists
