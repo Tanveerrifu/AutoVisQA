@@ -97,6 +97,10 @@ Measured by the crawler immediately before the screenshot, and `heightAfter` imm
 
 `browser` (product and major version), `platform`, `deviceScaleFactor`, `viewport`, `locale`, `timezone` and `headless` must match between sessions. Missing is `UNVERIFIED`, malformed `INCONSISTENT`, a mismatch `SUSPECT` (pixels may differ for reasons unrelated to the application). Fonts installed on the machine are not recorded, so identical environment fields do not guarantee identical rendering.
 
+### Attempt roles (recapture and repeats)
+
+Manifest entries may carry `role`: `primary` (default when absent), `superseded` (an earlier attempt replaced by bounded recapture, `RECAPTURE=n`), or `repeat` (an A/A repeat capture, `REPEAT=k`). Only primary entries are paired by v5, SSIM, the legacy validator and the audit. The others stay in the report: per-pair `other_attempts` lists them with their readiness codes, and the summary counts `superseded_attempts` and `repeat_captures`. An unknown role is an input error. An identity that has only non-primary entries appears as an unmatched page instead of disappearing. Recapture is bounded and its trigger is only the recorded readiness evidence; it cannot hide a capture, because every attempt stays in the manifest.
+
 ### Migration
 
 Sessions from earlier crawlers keep working without the flag. With it they are `UNVERIFIED`; recapture rather than adding fields by hand. Identities from earlier crawlers and `url-v2` can differ for URLs with default ports, dot segments, escapes or tied query keys, which then appear as unmatched pages. Do not mix policies in one comparison.

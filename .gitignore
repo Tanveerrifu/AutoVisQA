@@ -19,3 +19,6 @@ Claude outputs/
 # Generated synthetic benchmark and experiment outputs (regenerate with benchmark/build.py)
 benchmark/out/
 experiments/out/
+benchmark/out_*/
+repro/
+experiments/out_*/

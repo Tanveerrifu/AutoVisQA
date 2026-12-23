@@ -1,0 +1,9 @@
+{
+  "name": "avq-playwright-baseline",
+  "private": true,
+  "type": "module",
+  "description": "Independent Playwright visual-comparison workflow used as a baseline",
+  "devDependencies": {
+    "@playwright/test": "1.66.1"
+  }
+}

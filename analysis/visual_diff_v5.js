@@ -56,7 +56,7 @@ function parseArgs(argv) {
 
 const sha256 = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
 
-function cropTo(img, width, height) {
+export function cropTo(img, width, height) {
   if (img.width === width && img.height === height) return img;
   const out = new PNG({ width, height });
   for (let y = 0; y < height; y++) {
@@ -73,7 +73,9 @@ export function pageMap(sessionDir) {
   const manifest = path.join(sessionDir, "summary.json");
   const map = new Map();
   if (fs.existsSync(manifest)) {
-    const entries = JSON.parse(fs.readFileSync(manifest, "utf8")).filter((e) => !e.error);
+    // Only primary captures are compared; superseded recapture attempts and A/A repeats stay in the manifest.
+    const entries = JSON.parse(fs.readFileSync(manifest, "utf8"))
+      .filter((e) => !e.error && (e.role === undefined || e.role === "primary"));
     const counts = new Map();
     for (const e of entries) {
       const f = path.basename(String(e.screenshotPath).replace(/\\/g, "/"));

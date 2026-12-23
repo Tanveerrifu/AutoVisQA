@@ -100,7 +100,8 @@ def load_session(session_dir: str, thresholds: Thresholds = Thresholds()) -> Ses
         raise FileNotFoundError(f"no manifest (F1): {mpath}")
     with open(mpath) as f:
         data = json.load(f)
-    entries = [e for e in data if not e.get("error")]
+    # Recapture attempts and A/A repeats (role != primary, newer crawlers only) are not comparison inputs.
+    entries = [e for e in data if not e.get("error") and e.get("role", "primary") == "primary"]
     counts = collections.Counter(os.path.basename(_screenshot_path(session_dir, e)) for e in entries)
     caps: Dict[str, Capture] = {}
     loads: List[float] = []

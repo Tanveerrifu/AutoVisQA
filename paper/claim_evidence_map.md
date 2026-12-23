@@ -12,5 +12,5 @@ A claim may be written only at the strength of the evidence in its row. Update t
 | Capture-time readiness evidence identifies unready captures | synthetic `delayed_fetch`, `missing_asset`, `viewport` | supported only for those mechanisms; timer-driven rendering, wrong declared state and wrong page are not seen | calibration on real applications |
 | A/A-calibrated masks reduce false alarms | one synthetic run | **contradicted** for k=2 pixel-union masks (counter carry) | pre-registered re-run, see the idea document |
 | Invalid evidence is common in practice | pilot only (5 sites) | not established | natural cohort |
-| EVL outperforms stabilisation / provenance-only baselines | none | not supported | Playwright adapter and ablations as separate executions |
-| Cost is acceptable | audit latency only | partial | capture, recapture and end-to-end cost |
+| EVL outperforms stabilisation / provenance-only baselines | synthetic held-out: incorrect alarms full audit 1/66 vs pixel 10/66, SSIM 29/66, Playwright default 48/48, tuned 34/48; each ablation detector executed separately flags at most 20/40 invalid units vs 35/40 | supported on synthetic data only; full audit abstains on 39/78 units | natural cohort with human labels |
+| Cost is acceptable | synthetic, per page: capture 1.6 s median (whole session incl. browser start), audit 0.011 s, v5 0.041 s, SSIM 0.118 s, Playwright run 0.85 s | partial (local machine, small pages) | cost on real applications; recapture and A/A repeats multiply capture cost |

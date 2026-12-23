@@ -157,6 +157,15 @@ class CaptureAuditTest(test_audit.AuditTest):
         self.assertIn("state_identity", report["pairs"][0]["checks"])
         self.assertEqual(self.cli("--records", str(self.records), "--require-capture-evidence", "--require-complete"), 0)
 
+    def test_markdown_summary(self):
+        md_path = self.root / "summary.md"
+        self.entry_for("cur", readiness={**FIXTURES["readiness"]["base"], "pendingRequests": 1})
+        self.assertEqual(self.cli("--records", str(self.records), "--require-capture-evidence", "--markdown", str(md_path)), 0)
+        md = md_path.read_text()
+        self.assertIn("Complete under checks: **False**", md)
+        self.assertIn("| SUSPECT | 1 |", md)
+        self.assertIn("NOT_READY", md)
+
     def test_default_audit_ignores_capture_evidence(self):
         pair = self.audit()["pairs"][0]
         self.assertNotIn("readiness", pair["checks"])

@@ -194,3 +194,27 @@ def load_json(path):
         raise ValueError(f"nonfinite JSON number {value}")
     with open(path) as f:
         return json.load(f, parse_constant=reject)
+
+
+NOISE_LABEL_KEYS = {"region_id", "reviewer_id", "noise_cause", "confidence", "rationale", "label_source"}
+
+
+def noise_label_errors(entry):
+    """Validate one noise-cause label written by evl/noise_regions.py's labelling page."""
+    from evl.noise_regions import NOISE_CAUSES
+    if not isinstance(entry, dict):
+        return ["entry"]
+    errors = [f"forbidden field {k}" for k in sorted(FORBIDDEN_FIELDS & set(entry))]
+    errors += [f"unknown field {k}" for k in sorted(set(entry) - NOISE_LABEL_KEYS - FORBIDDEN_FIELDS)]
+    errors += [f"missing {k}" for k in sorted(NOISE_LABEL_KEYS - set(entry))]
+    if errors:
+        return errors
+    if not _text(entry["region_id"]) or not _text(entry["reviewer_id"]):
+        errors.append("region_id/reviewer_id")
+    if entry["noise_cause"] not in NOISE_CAUSES:
+        errors.append("noise_cause")
+    if type(entry["confidence"]) is not int or not 1 <= entry["confidence"] <= 5:
+        errors.append("confidence")
+    if entry["label_source"] != "human":
+        errors.append("label_source must be 'human'")
+    return errors

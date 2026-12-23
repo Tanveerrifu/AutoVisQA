@@ -1,0 +1,8 @@
+benchmark/out
+experiments/out
+repro
+**/node_modules
+.git
+results/visual_diffs*
+Claude outputs
+*.pdf

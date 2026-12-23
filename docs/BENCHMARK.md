@@ -1,9 +1,13 @@
 # Synthetic benchmark and experiment pipeline
 
 ```bash
-python -m benchmark.build --apps 4 --force      # captures with the real crawler in headless Chrome (several minutes)
-python -m experiments.run                       # audit + A/A over every case -> experiments/out/units.json
-python -m experiments.tables                    # every table regenerated from units.json -> experiments/out/tables.md
+python -m benchmark.build --apps 4 --force      # real crawler (Chrome), A/A repeats, recapture, SSIM, legacy, Playwright (~25 min)
+python -m experiments.run                       # every method over every case -> experiments/out/units.json
+python -m experiments.tables --stage dev        # select settings on dev apps -> selection.json, tables_dev.md
+python -m experiments.freeze                    # freeze.json: hashes of config, selection and dev units
+python -m experiments.tables --stage test       # held-out tables; refuses without a matching freeze
+# or everything, tests included:  bash scripts/reproduce.sh repro
+# second browser:                  python -m benchmark.build --apps 2 --browser firefox --out benchmark/out_firefox --force
 ```
 
 Requires Node, `crawler/` and `analysis/` dependencies, and a Chrome installation for Puppeteer. Output goes to the git-ignored `benchmark/out/` and `experiments/out/`. The browser-free parts are covered by `tests/test_benchmark.py`, `tests/test_experiments.py`, `tests/test_annotations.py`, `tests/test_stats.py` and `tests/test_noise.py`; the full build is not part of CI.

@@ -1,0 +1,52 @@
+name: AutoVisQA evidence audit
+description: Audit two capture sessions and their comparison records; summarise in the job summary and fail by policy.
+inputs:
+  ref:
+    description: Reference session directory
+    required: true
+  cur:
+    description: Current session directory
+    required: true
+  records:
+    description: v5 comparison records (visual_diff_summary.json)
+    required: false
+    default: ""
+  policy:
+    description: "none, fail-on-inconsistent, or require-complete"
+    required: false
+    default: require-complete
+  require-capture-evidence:
+    description: "true to make identity, readiness and environment evidence part of completeness"
+    required: false
+    default: "true"
+  report:
+    description: Where to write the full JSON report
+    required: false
+    default: evl-audit.json
+outputs:
+  report:
+    description: Path of the JSON report
+    value: ${{ inputs.report }}
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        AVQ_REF: ${{ inputs.ref }}
+        AVQ_CUR: ${{ inputs.cur }}
+        AVQ_RECORDS: ${{ inputs.records }}
+        AVQ_POLICY: ${{ inputs.policy }}
+        AVQ_CAPTURE: ${{ inputs.require-capture-evidence }}
+        AVQ_REPORT: ${{ inputs.report }}
+      run: |
+        set -euo pipefail
+        args=(--ref "$AVQ_REF" --cur "$AVQ_CUR" --out "$AVQ_REPORT" --markdown "$GITHUB_STEP_SUMMARY")
+        [ -n "$AVQ_RECORDS" ] && args+=(--records "$AVQ_RECORDS")
+        [ "$AVQ_CAPTURE" = "true" ] && args+=(--require-capture-evidence)
+        case "$AVQ_POLICY" in
+          require-complete) args+=(--require-complete) ;;
+          fail-on-inconsistent) args+=(--fail-on-inconsistent) ;;
+          none) ;;
+          *) echo "unknown policy $AVQ_POLICY" >&2; exit 2 ;;
+        esac
+        python3 -m evl audit "${args[@]}"

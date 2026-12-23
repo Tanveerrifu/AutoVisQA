@@ -34,9 +34,24 @@ The prototype **failed H1 as specified**:
 
 The parameters were fixed before the run and were **not** adjusted after seeing results, so this row is an honest negative.
 
+## Second run (benchmark v2, Chrome, A/A repeats k up to 5, held-out apps)
+
+Grid executed: mode {pixel, region} × k {2, 3, 5} × radius {1, 2, 4, 8}, gated by the full audit, 78 held-out units
+(`experiments/out/tables_test.md`, section "A/A settings"). The pre-specified setting (pixel, k=2, r=2) is unchanged by
+design and still fails: 31/66 incorrect alarms, against 10/66 for a tuned global pixel threshold. More repeats help
+(k=5: 18). Only radius 8 removes the failure (5 incorrect alarms at every k, regression recall 8/12); radius 8 was the
+setting selected on dev and frozen before the test stage.
+
+Region mode (dilate, then fill each component's bounding box) changed **no** decision of 1,872. The measured cause, on
+`app1__unchanged /`: repeats changed only the last counter digit (x 134-141), the test capture carried into the next
+digit (x 126-141). A box around the observed digit cannot cover a digit that never changed during the repeats; only a
+radius large enough to merge into the neighbour does. Region masks therefore do not address the failure they were
+designed for. A wider radius is a blunt instrument: it also hides real changes within 8 px of noisy pixels, which this
+benchmark does not inject.
+
 ## Next experiment (to pre-register before running)
 
-1. Region-level masks: bounding boxes of connected noise components, dilated, instead of the pixel union (targets the carry failure).
+1. Region-level masks: done (above), no effect here. Candidate instead: masks attributed to a DOM element (the element's box at capture time), which would cover a whole counter; needs element boxes in the capture evidence.
 2. k ∈ {2, 3, 5} repeats; report recall and false alarms per k and the capture-cost increase (k-1 extra captures per reference state, amortised across later comparisons).
 3. Choose radius and `min_pixels` on the dev applications only; freeze; evaluate on held-out applications and, later, the natural cohort.
 4. Compare with the strongest baselines: Playwright-style stabilisation with `mask` regions and `maxDiffPixelRatio` ([docs](https://playwright.dev/docs/test-snapshots)), and a per-application tuned global threshold.

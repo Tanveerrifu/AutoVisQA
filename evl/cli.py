@@ -9,6 +9,24 @@ from .core import Thresholds, validate_sessions
 from .audit import audit_sessions
 
 
+def audit_markdown(rep: dict) -> str:
+    """Short Markdown summary for CI step summaries and pull-request comments."""
+    s = rep["summary"]
+    lines = ["### Evidence audit", "", f"Complete under checks: **{s['complete']}**  ",
+             f"Identities: {s['identities']}, attempts: {s['manifest_attempts']}, records: {s['records']}", "",
+             "| state | pairs |", "|---|---|"]
+    lines += [f"| {state} | {count} |" for state, count in s["states"].items()]
+    flagged = [p for p in rep["pairs"] if p["status"] != "CONSISTENT_UNDER_CHECKS"]
+    if flagged:
+        lines += ["", "| page | state | reasons |", "|---|---|---|"]
+        lines += [f"| {p['identity']} | {p['status']} | {', '.join(sorted({r['code'] for r in p['reasons']}))} |"
+                  for p in flagged[:50]]
+        if len(flagged) > 50:
+            lines.append(f"| ... | {len(flagged) - 50} more | |")
+    lines += [f"- run issue: {i['code']}" for i in rep["issues"]]
+    return "\n".join(lines) + "\n"
+
+
 def _run_audit(a):
     try:
         rep = audit_sessions(a.ref, a.cur, a.records, pixel_tier=not a.metadata_only,
@@ -16,6 +34,9 @@ def _run_audit(a):
         if a.out:
             with open(a.out, "w") as f:
                 json.dump(rep, f, indent=2, allow_nan=False)
+        if a.markdown:
+            with open(a.markdown, "a") as f:
+                f.write(audit_markdown(rep))
     except (OSError, ValueError) as exc:
         print(f"evl audit: {exc}", file=sys.stderr)
         return 2
@@ -62,11 +83,17 @@ def main(argv=None) -> int:
     audit.add_argument("--cur", required=True)
     audit.add_argument("--records", help="v5 comparison records with a versioned contract")
     audit.add_argument("--out", help="write the full JSON audit, including all attempts and records")
+    audit.add_argument("--markdown", help="append a short Markdown summary to this file (e.g. $GITHUB_STEP_SUMMARY)")
     audit.add_argument("--metadata-only", action="store_true", help="skip digests and arithmetic (never complete)")
     audit.add_argument("--require-capture-evidence", action="store_true",
                        help="make url-v2 identity, state ids, readiness and environment evidence part of completeness")
     audit.add_argument("--fail-on-inconsistent", action="store_true", help="exit 1 for confirmed inconsistencies")
     audit.add_argument("--require-complete", action="store_true", help="exit 1 for any unresolved evidence or empty run")
+    nz = sub.add_parser("noise", help="extract A/A noise regions from repeat captures and build a labelling page")
+    nz.add_argument("--session", required=True, help="session captured with REPEAT>=2")
+    nz.add_argument("--out", required=True)
+    nz.add_argument("--mode", choices=("pixel", "region"), default="region")
+    nz.add_argument("--radius", type=int, default=2)
     v = sub.add_parser("validate", help="validate two crawl sessions and (optionally) their diff records")
     v.add_argument("--ref", required=True, help="reference session folder (has summary.json, screenshots/)")
     v.add_argument("--cur", required=True, help="current session folder")
@@ -80,6 +107,15 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if a.cmd == "audit":
         return _run_audit(a)
+    if a.cmd == "noise":
+        from .noise_regions import extract
+        try:
+            regions, skipped = extract(a.session, a.out, a.mode, a.radius)
+        except (OSError, ValueError) as exc:
+            print(f"evl noise: {exc}", file=sys.stderr)
+            return 2
+        print(f"{len(regions)} unstable regions, {len(skipped)} states skipped -> {a.out}/index.html")
+        return 0
 
     t = Thresholds(tau_h=a.tau_h, tau_s=a.tau_s, tau_b_bytes=int(a.tau_b_kb * 1024))
     rep = validate_sessions(a.ref, a.cur, a.records, t, pixel_tier=not a.metadata_only)

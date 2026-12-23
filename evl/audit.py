@@ -34,6 +34,7 @@ CONTRACT = {
 CHECKS = ("identity", "captures", "metadata", "record_schema", "record_identity",
           "provenance", "contract", "geometry", "arithmetic")
 CAPTURE_CHECKS = ("state_identity", "readiness", "environment")
+ROLES = ("primary", "superseded", "repeat")
 STATES = ("CONSISTENT_UNDER_CHECKS", "UNVERIFIED", "SUSPECT", "INCONSISTENT")
 
 
@@ -91,9 +92,16 @@ def _session(folder, thresholds):
     folder = Path(folder)
     entries = _read_list(folder / "summary.json")
     groups = collections.defaultdict(list)
+    extras = collections.defaultdict(list)   # superseded recapture attempts and A/A repeats, never paired
     counts = collections.Counter(_basename(e) for e in entries if _basename(e))
     loads = []
     for index, entry in enumerate(entries):
+        role = entry.get("role", "primary")
+        if role not in ROLES:
+            raise ValueError(f"Manifest entry {index} has unknown role {role!r}")
+        if role != "primary":
+            extras[_identity(entry)].append((index, entry))
+            continue
         groups[_identity(entry)].append((index, entry))
         try:
             load = float(entry["timeTaken"])
@@ -105,7 +113,7 @@ def _session(folder, thresholds):
     if len(loads) >= thresholds.min_loads_for_fence:
         q1, q3 = np.percentile(loads, [25, 75])
         fence = float(q3 + thresholds.tukey_k * (q3 - q1))
-    return {"path": folder, "entries": entries, "groups": groups, "counts": counts, "fence": fence}
+    return {"path": folder, "entries": entries, "groups": groups, "extras": extras, "counts": counts, "fence": fence}
 
 
 def _record_errors(record):
@@ -256,6 +264,10 @@ def _audit_pair(identity, ref, cur, records, indices, thresholds, pixel_tier, ca
     pair["record_indices"] = indices
     pair["attempt_indices"] = {
         side: [i for i, _ in session["groups"].get(identity, [])]
+        for side, session in (("ref", ref), ("cur", cur))}
+    pair["other_attempts"] = {
+        side: [{"index": i, "role": e.get("role"), "readiness": evaluate_readiness(e.get("readiness"))["codes"]}
+               for i, e in session["extras"].get(identity, [])]
         for side, session in (("ref", ref), ("cur", cur))}
     entries, paths, arrays, sizes, digests = [], [], [], [], []
     for side, session in (("ref", ref), ("cur", cur)):
@@ -412,7 +424,7 @@ def audit_sessions(ref_dir, cur_dir, records_path=None, thresholds=None, pixel_t
         raise ValueError("Invalid signal count or timing sample minimum")
     ref, cur = _session(ref_dir, t), _session(cur_dir, t)
     records = _read_list(records_path) if records_path else []
-    identities = sorted(set(ref["groups"]) | set(cur["groups"]))
+    identities = sorted(set(ref["groups"]) | set(cur["groups"]) | set(ref["extras"]) | set(cur["extras"]))
     pairs, used = [], set()
     for identity in identities:
         bases = {_basename(e) for _, e in cur["groups"].get(identity, [])} - {""}
@@ -439,6 +451,8 @@ def audit_sessions(ref_dir, cur_dir, records_path=None, thresholds=None, pixel_t
             "summary": {"identities": len(identities), "matched_pairs": sum(
                 identity in ref["groups"] and identity in cur["groups"] for identity in identities),
                 "manifest_attempts": len(ref["entries"]) + len(cur["entries"]),
+                "superseded_attempts": sum(e.get("role") == "superseded" for e in ref["entries"] + cur["entries"]),
+                "repeat_captures": sum(e.get("role") == "repeat" for e in ref["entries"] + cur["entries"]),
                 "capture_errors": sum(bool(e.get("error")) for e in ref["entries"] + cur["entries"]),
                 "records": len(records), "associated_records": len(used), "orphan_records": len(orphan),
                 "states": {state: counts.get(state, 0) for state in STATES}, "complete": complete},

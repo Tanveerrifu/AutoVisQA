@@ -199,8 +199,12 @@ def readiness_problems(ev: dict) -> list:
     return bad
 
 
-def evaluate_readiness(ev) -> dict:
-    """Returns {'status': READY|NOT_READY|UNKNOWN|MALFORMED, 'codes': [...]}."""
+def evaluate_readiness(ev, min_network_quiet_ms=MIN_NETWORK_QUIET_MS, min_dom_quiet_ms=MIN_DOM_QUIET_MS) -> dict:
+    """Returns {'status': READY|NOT_READY|UNKNOWN|MALFORMED, 'codes': [...]}.
+
+    The quiet-time limits are parameters only for sensitivity analysis; the contract value (and the
+    JavaScript twin) use the defaults.
+    """
     if ev is None:
         return {"status": "UNKNOWN", "codes": ["READINESS_MISSING"]}
     if not isinstance(ev, dict):
@@ -217,9 +221,9 @@ def evaluate_readiness(ev) -> dict:
         codes.append("HTTP_ERROR_STATUS")
     if ev["pendingRequests"] > 0:
         codes.append("PENDING_REQUESTS")
-    if ev["networkQuietMs"] < MIN_NETWORK_QUIET_MS:
+    if ev["networkQuietMs"] < min_network_quiet_ms:
         codes.append("NETWORK_NOT_QUIET")
-    if ev["domQuietMs"] < MIN_DOM_QUIET_MS:
+    if ev["domQuietMs"] < min_dom_quiet_ms:
         codes.append("DOM_NOT_QUIET")
     if ev["fonts"] == "loading":
         codes.append("FONTS_NOT_LOADED")

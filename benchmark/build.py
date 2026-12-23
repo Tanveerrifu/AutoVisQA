@@ -15,7 +15,9 @@ import datetime as dt
 import hashlib
 import json
 import math
+import os
 import platform
+import time
 import shutil
 import subprocess
 import sys
@@ -30,7 +32,7 @@ from benchmark.sites import BenchServer, MODES
 from evl.noise import diff_mask, load_rgba
 
 ROOT = Path(__file__).resolve().parents[1]
-BENCHMARK_VERSION = 1
+BENCHMARK_VERSION = 2
 WAIT_MS, LATE_WAIT_MS = 1200, 700
 VIEWPORT, WIDE_VIEWPORT = (800, 600), (1024, 700)
 VISIBLE_FRACTION = 0.02      # a fault must change at least this share of pixels to count as manifested
@@ -67,15 +69,23 @@ def sh(cmd, **kw):
     return subprocess.run(cmd, check=True, capture_output=True, text=True, **kw)
 
 
-def crawl(out: Path, port: int, label: str, wait: int, viewport) -> Path:
+TIMINGS = {}
+REPEATS = 5            # in-session A/A repeats of every reference capture
+RECAPTURE, RECAPTURE_WAIT = 2, 1500
+
+
+def crawl(out: Path, port: int, label: str, wait: int, viewport, browser="chrome", extra_env=None) -> Path:
+    started = time.perf_counter()
     cwd = out / "crawl_cwd" / label
     cwd.mkdir(parents=True, exist_ok=True)
     (cwd / "config.json").write_text(json.dumps({
         "startUrl": f"http://127.0.0.1:{port}/", "waitTime": wait, "maxDepth": 1, "outputDir": "../../sessions",
         "headless": True, "screenshotLimit": 6, "savePdf": False,
         "viewport": {"width": viewport[0], "height": viewport[1]}}))
-    env = {"PATH": __import__("os").environ["PATH"], "RUN_LABEL": label, "STATE_LABEL": "auth=anon"}
+    env = {"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", ""), "RUN_LABEL": label,
+           "STATE_LABEL": "auth=anon", "BROWSER": browser, **(extra_env or {})}
     sh(["node", str(ROOT / "crawler/index.js")], cwd=cwd, env=env)
+    TIMINGS[f"capture:{label}"] = time.perf_counter() - started
     found = sorted((out / "sessions").glob(f"{label}-*"))
     if len(found) != 1:
         raise RuntimeError(f"expected one session directory for {label}, found {found}")
@@ -120,10 +130,58 @@ def rewrite_entry(session: Path, path: str, png_bytes: bytes):
     (session / "summary.json").write_text(json.dumps(manifest, indent=2))
 
 
+def timed(key, fn):
+    started = time.perf_counter()
+    value = fn()
+    TIMINGS[key] = time.perf_counter() - started
+    return value
+
+
 def run_v5(results: Path, ref: Path, cur: Path, label: str) -> Path:
-    sh(["node", str(ROOT / "analysis/visual_diff_v5.js"), "--results", str(results), "--ref", ref.name,
-        "--cur", cur.name, "--out", label])
+    timed(f"v5:{label}", lambda: sh(["node", str(ROOT / "analysis/visual_diff_v5.js"), "--results", str(results),
+                                      "--ref", ref.name, "--cur", cur.name, "--out", label]))
     return results / "visual_diffs_v5" / label / "visual_diff_summary.json"
+
+
+def run_ssim(results: Path, ref: Path, cur: Path, label: str) -> Path:
+    timed(f"ssim:{label}", lambda: sh(["node", str(ROOT / "analysis/ssim_compare.js"), "--results", str(results),
+                                        "--ref", ref.name, "--cur", cur.name, "--out", label]))
+    return results / "ssim" / label / "ssim_summary.json"
+
+
+def run_legacy(out: Path, ref: Path, cur: Path, label: str) -> Path:
+    """The historical pipeline (analysis/visual_diff.js), unchanged: it reads ../results relative to its cwd."""
+    cwd, link = out / "legacy" / "cwd", out / "legacy" / "results"
+    cwd.mkdir(parents=True, exist_ok=True)
+    if not link.exists():
+        link.symlink_to(out / "sessions", target_is_directory=True)
+    env = {"PATH": os.environ["PATH"], "RUN_A": ref.name, "RUN_B": cur.name, "OUTPUT_DIR": label}
+    timed(f"legacy:{label}", lambda: sh(["node", str(ROOT / "analysis/visual_diff.js")], cwd=cwd, env=env))
+    return out / "sessions" / "visual_diffs" / label / "visual_diff_summary.json"
+
+
+def run_playwright(out: Path, urls_file: Path, app: str, mode: str, label: str, browser: str, viewport) -> Path:
+    """Independent Playwright workflow; 'update' records snapshots, 'compare' checks against them."""
+    result = out / "playwright" / app / f"{label}.json"
+    result.parent.mkdir(parents=True, exist_ok=True)
+    timed(f"playwright:{app}:{label}", lambda: sh([
+        "node", str(ROOT / "baselines/playwright/run.mjs"), "--urls", str(urls_file),
+        "--snapshots", str(out / "playwright" / app / "snaps"), "--mode", mode, "--out", str(result),
+        "--browser", "firefox" if browser == "firefox" else "chromium", "--viewport", f"{viewport[0]}x{viewport[1]}"]))
+    return result
+
+
+def recapture_truth(sessions, rc: Path):
+    """After bounded recapture, is each page's final capture equal to a known-good capture (fault gone)?"""
+    good, rc_pages = by_path(sessions["unchanged"]), by_path(rc)
+    out = {}
+    for path, entry in good.items():
+        if path not in rc_pages:
+            out[path] = False
+            continue
+        a, b = image_of(rc, rc_pages[path]), image_of(sessions["unchanged"], entry)
+        out[path] = bool(a.shape == b.shape and changed_fraction(a, b) < VISIBLE_FRACTION)
+    return out
 
 
 def png_bytes(arr: np.ndarray) -> bytes:
@@ -263,6 +321,8 @@ def main(argv=None):
     ap.add_argument("--reverify", action="store_true",
                     help="recompute manifestation checks from existing sessions without recapturing")
     ap.add_argument("--force", action="store_true", help="delete an existing output directory first")
+    ap.add_argument("--browser", choices=("chrome", "firefox"), default="chrome")
+    ap.add_argument("--skip-playwright", action="store_true", help="omit the independent Playwright baseline")
     args = ap.parse_args(argv)
     if args.apps < 2:
         ap.error("at least two applications are needed for a dev/test split")
@@ -285,8 +345,31 @@ def main(argv=None):
             for name, (mode, wait, viewport) in CAPTURES.items():
                 assert mode in MODES
                 server.set(app, mode)
-                sessions[name] = crawl(out, server.port, f"{app}__{name}", wait, viewport)
+                extra = {"REPEAT": str(REPEATS)} if name == "ref" else None
+                sessions[name] = crawl(out, server.port, f"{app}__{name}", wait, viewport, args.browser, extra)
                 print(f"captured {app}/{name}", flush=True)
+            # Bounded-recapture variant of every capture-level case (earlier attempts kept as superseded).
+            rc_sessions = {}
+            for name, (mode, wait, viewport) in CAPTURES.items():
+                if name in ("ref", "aa"):
+                    continue
+                server.set(app, mode)
+                rc_sessions[name] = crawl(out, server.port, f"{app}__{name}__rc", wait, viewport, args.browser,
+                                          {"RECAPTURE": str(RECAPTURE), "RECAPTURE_WAIT": str(RECAPTURE_WAIT)})
+                print(f"captured {app}/{name} with recapture", flush=True)
+            pw = {}
+            if not args.skip_playwright:
+                urls_file = out / "playwright" / app / "urls.json"
+                urls_file.parent.mkdir(parents=True, exist_ok=True)
+                urls_file.write_text(json.dumps([f"http://127.0.0.1:{server.port}{p}" for p in ("/", "/products.html", "/contact.html")]))
+                server.set(app, "base")
+                run_playwright(out, urls_file, app, "update", "reference", args.browser, VIEWPORT)
+                for name, (mode, wait, viewport) in CAPTURES.items():
+                    if name in ("ref", "aa"):
+                        continue
+                    server.set(app, mode)
+                    pw[name] = run_playwright(out, urls_file, app, "compare", name, args.browser, viewport)
+                print(f"playwright {app}: {len(pw)} comparisons", flush=True)
             for mechanism, (family, valid, regression, pages) in MECHANISMS.items():
                 case_id = f"{app}__{mechanism}"
                 if mechanism in POST_HOC:
@@ -296,17 +379,30 @@ def main(argv=None):
                     cur = sessions[mechanism]
                     records = run_v5(results, sessions["ref"], cur, case_id)
                 manifestation = verify_manifestation(mechanism, sessions, cur, records)
+                recapture = None
+                if mechanism in rc_sessions:
+                    rc = rc_sessions[mechanism]
+                    recapture = {"session": rc.name, "records": str(run_v5(results, sessions["ref"], rc, case_id + "__rc").relative_to(out)),
+                                 "page_valid_after": recapture_truth(sessions, rc) if family == "fault" else None,
+                                 "settings": {"recapture": RECAPTURE, "wait_ms": RECAPTURE_WAIT}}
                 cases.append({
                     "case_id": case_id, "app": app, "partition": partitions[app], "family": family, "mechanism": mechanism,
                     "ref_session": sessions["ref"].name, "cur_session": cur.name, "aa_session": sessions["aa"].name,
                     "records": str(records.relative_to(out)),
                     "truth": {"evidence_valid": valid, "app_regression": regression, "invalid_pages": pages},
-                    "label_source": "construction", "seed": args.seed, "manifestation": manifestation})
+                    "label_source": "construction", "seed": args.seed, "manifestation": manifestation,
+                    "browser": args.browser,
+                    "comparators": {
+                        "ssim": str(run_ssim(results, sessions["ref"], cur, case_id).relative_to(out)),
+                        "legacy": str(run_legacy(out, sessions["ref"], cur, case_id).relative_to(out)),
+                        "playwright": str(pw[mechanism].relative_to(out)) if mechanism in pw else None},
+                    "recapture": recapture})
                 print(f"case {case_id}: manifestation {manifestation['passed']}", flush=True)
     finally:
         server.stop()
     manifest = {"benchmark_version": BENCHMARK_VERSION, "seed": args.seed, "cohort": "synthetic-injected",
-                "partitions": partitions, "provenance": provenance(args),
+                "partitions": partitions, "provenance": {**provenance(args), "browser": args.browser,
+                                                         "repeats": REPEATS, "timings_s": TIMINGS},
                 "notice": "Injected prevalence is a design choice, not a real-world rate. Labels are by construction.",
                 "cases": cases}
     problems = validate_case_manifest(manifest)

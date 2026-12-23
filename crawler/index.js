@@ -22,7 +22,10 @@
  *  - Each entry records readiness evidence measured immediately before the screenshot (document
  *    state, HTTP status, in-flight requests, network/DOM quiet time, fonts, images, page height
  *    before/after) and the capture environment (browser, platform, scale factor, viewport,
- *    locale, timezone). Evidence is recorded, never used to retry or hide a capture.
+ *    locale, timezone). Evidence never hides a capture.
+ *  - Optional: URLS_FILE (explicit state list with per-state labels), REPEAT=k (A/A repeat captures,
+ *    role "repeat"), RECAPTURE=n with RECAPTURE_WAIT ms (bounded recapture while readiness is NOT_READY;
+ *    earlier attempts kept with role "superseded"), BROWSER=chrome|firefox.
  */
 import puppeteer from "puppeteer";
 import fs from "fs-extra";
@@ -41,7 +44,16 @@ config.savePdf = String(process.env.SAVE_PDF ?? config.savePdf ?? "true") !== "f
 config.viewport = config.viewport || { width: 1366, height: 768 };
 config.identityPolicy = process.env.IDENTITY_POLICY || config.identityPolicy || "url-v2";
 config.stateLabel = process.env.STATE_LABEL || config.stateLabel || "default";
+config.repeat = Number(process.env.REPEAT ?? config.repeat ?? 1);
+config.recapture = Number(process.env.RECAPTURE ?? config.recapture ?? 0);
+config.recaptureWait = Number(process.env.RECAPTURE_WAIT ?? config.recaptureWait ?? 2000);
+config.browser = process.env.BROWSER || config.browser || "chrome";
+config.urlsFile = process.env.URLS_FILE || config.urlsFile || null;
 const runLabel = process.env.RUN_LABEL || "";
+for (const [key, min, max] of [["repeat", 1, 20], ["recapture", 0, 10], ["recaptureWait", 0, 600000]]) {
+  if (!Number.isInteger(config[key]) || config[key] < min || config[key] > max) throw new Error(`${key} must be an integer in [${min}, ${max}]`);
+}
+if (!["chrome", "firefox"].includes(config.browser)) throw new Error("BROWSER must be chrome or firefox");
 if (!validLabel(config.stateLabel)) throw new Error(`Invalid stateLabel: ${config.stateLabel}`);
 
 /** Route identity under the configured policy; throws for URLs outside the contract. */
@@ -100,6 +112,13 @@ async function readinessBefore(page, network, mainStatus) {
   return { policy: READINESS_POLICY, mainStatus, ...network(), ...dom };
 }
 
+/** "firefox/164.0a1" -> "firefox/164.0" (contract form); the raw string is kept separately. */
+export function normalizeBrowserVersion(raw) {
+  const m = /^([A-Za-z][A-Za-z ]*)\/(\d+(?:\.\d+)*)/.exec(String(raw));
+  if (!m) throw new Error(`Unrecognised browser version: ${raw}`);
+  return `${m[1]}/${m[2]}`;
+}
+
 async function captureEnvironment(browser, page) {
   const viewport = page.viewport() || config.viewport;
   const probe = await page.evaluate(() => ({
@@ -108,7 +127,8 @@ async function captureEnvironment(browser, page) {
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   }));
   return {
-    browser: await browser.version(), platform: process.platform, ...probe,
+    browser: normalizeBrowserVersion(await browser.version()), browserRaw: await browser.version(),
+    platform: process.platform, ...probe,
     viewport: { width: viewport.width, height: viewport.height }, headless: config.headless ?? true,
   };
 }
@@ -122,13 +142,7 @@ const visited = new Set();
 const results = [];
 let captured = 0;
 
-async function crawlPage(browser, rawUrl, depth = 0) {
-  if (captured >= config.screenshotLimit || depth > config.maxDepth) return;
-  let normUrl;
-  try { normUrl = normalizeUrl(rawUrl); } catch { return; }
-  if (visited.has(normUrl)) return;
-  visited.add(normUrl);
-
+async function openPage(browser) {
   const page = await browser.newPage();
   const network = trackNetwork(page);
   await page.evaluateOnNewDocument(() => {
@@ -136,102 +150,173 @@ async function crawlPage(browser, rawUrl, depth = 0) {
     new MutationObserver(() => { window.__avqLastMutation = performance.now(); })
       .observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
   });
-  const start = Date.now();
-  let mainStatus = null;
-  console.log(`Visiting (depth ${depth}): ${rawUrl}`);
-  try {
-    for (let attempt = 1; attempt <= 3; attempt++) {
-      try {
-        const response = await page.goto(rawUrl, { waitUntil: "domcontentloaded", timeout: 120000 });
-        mainStatus = response ? response.status() : null;
-        break;
-      } catch (err) {
-        console.warn(`  attempt ${attempt} failed: ${err.message}`);
-        if (attempt === 3) throw err;
-        await wait(5000);
-      }
-    }
-    await wait(config.waitTime);
+  return { page, network };
+}
 
-    const fileBase = fileBaseFor(normUrl);
-    const screenshotPath = path.join(imgDir, `${fileBase}.png`);
-    const readiness = await readinessBefore(page, network, mainStatus);
-    const buf = await page.screenshot({ path: screenshotPath, fullPage: true });
-    readiness.heightAfter = await page.evaluate(pageHeight);
-    let pdfPath = null;
-    if (config.savePdf) {
-      pdfPath = path.join(pdfDir, `${fileBase}.pdf`);
-      await page.pdf({ path: pdfPath, format: "A4", printBackground: true });
+async function navigate(page, rawUrl) {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const response = await page.goto(rawUrl, { waitUntil: "domcontentloaded", timeout: 120000 });
+      return response ? response.status() : null;
+    } catch (err) {
+      console.warn(`  navigation attempt ${attempt} failed: ${err.message}`);
+      if (attempt === 3) throw err;
+      await wait(5000);
     }
-    const readyState = await page.evaluate(() => document.readyState).catch(() => null);
+  }
+}
+
+/** One screenshot with readiness measured just before it and the height just after it. */
+async function shoot(page, network, mainStatus, file) {
+  const readiness = await readinessBefore(page, network, mainStatus);
+  const buf = await page.screenshot({ path: file, fullPage: true });
+  readiness.heightAfter = await page.evaluate(pageHeight);
+  return { buf, readiness, verdict: evaluateReadiness(readiness), at: new Date().toISOString() };
+}
+
+function entry(common, shot, file, extra) {
+  const { width, height } = pngSize(shot.buf);
+  return {
+    ...common, ...extra, screenshotPath: file, timestamp: shot.at, readiness: shot.readiness,
+    width, height, fileSize: shot.buf.length, sha256: crypto.createHash("sha256").update(shot.buf).digest("hex"),
+  };
+}
+
+/**
+ * Capture one page. Bounded recapture (RECAPTURE=n) waits and re-shoots while readiness evidence says
+ * NOT_READY; every earlier attempt stays in the manifest with role "superseded". Repeat captures
+ * (REPEAT=k) navigate again in a fresh page and are stored with role "repeat" for A/A noise estimation.
+ * Only the "primary" entry is paired by the comparison backends.
+ */
+async function capturePage(browser, rawUrl, normUrl, label, depth) {
+  const start = Date.now();
+  const base = fileBaseFor(normUrl);
+  const ident = { url: rawUrl, normalizedUrl: normUrl, identityPolicy: config.identityPolicy, stateLabel: label,
+    stateId: stateId(config.identityPolicy, normUrl, label), sessionId, depth, viewport: config.viewport };
+  let links = [];
+  const { page, network } = await openPage(browser);
+  try {
+    const mainStatus = await navigate(page, rawUrl);
+    await wait(config.waitTime);
+    const shots = [];
+    for (let attempt = 1; ; attempt++) {
+      const file = path.join(imgDir, `${base}${attempt > 1 ? `__a${attempt}` : ""}.png`);
+      const shot = await shoot(page, network, mainStatus, file);
+      shots.push({ file, shot });
+      if (shot.verdict.status === "READY" || attempt > config.recapture) break;
+      console.log(`  not ready (${shot.verdict.codes.join(", ")}); recapture ${attempt}/${config.recapture} after ${config.recaptureWait} ms`);
+      await wait(config.recaptureWait);
+    }
     const finalUrl = page.url();
     let redirected = true;
     try { redirected = normalizeUrl(finalUrl) !== normUrl; } catch { /* non-http final URL (e.g. chrome-error://) */ }
     const environment = await captureEnvironment(browser, page);
-    const verdict = evaluateReadiness(readiness);
-    captured++;
-    const { width, height } = pngSize(buf);
-    results.push({
-      url: rawUrl,
-      normalizedUrl: normUrl,
-      finalUrl,
-      redirected,
-      identityPolicy: config.identityPolicy,
-      stateLabel: config.stateLabel,
-      stateId: stateId(config.identityPolicy, normUrl, config.stateLabel),
-      sessionId,
-      pageId: captured,
-      depth,
-      screenshotPath,
-      pdfPath,
-      timeTaken: ((Date.now() - start) / 1000).toFixed(2),
-      timestamp: new Date().toISOString(),
-      readyState,
-      readiness,
-      environment,
-      viewport: config.viewport,
-      width,
-      height,
-      fileSize: buf.length,
-      sha256: crypto.createHash("sha256").update(buf).digest("hex"),
-    });
-    console.log(`  [${captured}/${config.screenshotLimit}] ${fileBase}.png  ${width}x${height}  readiness: ${verdict.status}${verdict.codes.length ? " (" + verdict.codes.join(", ") + ")" : ""}`);
-    if (captured >= config.screenshotLimit) return;
-
-    const links = await page.$$eval("a", (as) => as.map((a) => a.href).filter((h) => h.startsWith(location.origin)));
-    for (const link of links) {
-      if (captured >= config.screenshotLimit) break;
-      await crawlPage(browser, link, depth + 1);
+    const readyState = await page.evaluate(() => document.readyState).catch(() => null);
+    let pdfPath = null;
+    if (config.savePdf) {
+      pdfPath = path.join(pdfDir, `${base}.pdf`);
+      await page.pdf({ path: pdfPath, format: "A4", printBackground: true });
     }
+    captured++;
+    const common = { ...ident, finalUrl, redirected, environment, readyState, pageId: captured, pdfPath,
+      timeTaken: ((Date.now() - start) / 1000).toFixed(2), attempts: shots.length };
+    shots.forEach(({ file, shot }, i) => results.push(entry(common, shot, file, {
+      role: i === shots.length - 1 ? "primary" : "superseded", attempt: i + 1,
+    })));
+    const last = shots[shots.length - 1].shot;
+    console.log(`  [${captured}] ${path.basename(shots[shots.length - 1].file)}  ${pngSize(last.buf).width}x${pngSize(last.buf).height}` +
+      `  readiness: ${last.verdict.status}${last.verdict.codes.length ? " (" + last.verdict.codes.join(", ") + ")" : ""}` +
+      `${shots.length > 1 ? `  attempts: ${shots.length}` : ""}`);
+    links = await page.$$eval("a", (as) => as.map((a) => a.href).filter((h) => h.startsWith(location.origin))).catch(() => []);
   } catch (error) {
     console.error(`  error at ${rawUrl}: ${error.message}`);
-    results.push({
-      url: rawUrl, normalizedUrl: normUrl, identityPolicy: config.identityPolicy, stateLabel: config.stateLabel,
-      stateId: stateId(config.identityPolicy, normUrl, config.stateLabel),
-      sessionId, error: error.message, timestamp: new Date().toISOString(),
-    });
+    results.push({ ...ident, role: "primary", error: error.message, timestamp: new Date().toISOString() });
+    return [];
   } finally {
     await page.close().catch(() => {});
   }
+  for (let r = 2; r <= config.repeat; r++) {
+    const { page: rp, network: rn } = await openPage(browser);
+    try {
+      const status = await navigate(rp, rawUrl);
+      await wait(config.waitTime);
+      const file = path.join(imgDir, `${base}__r${r}.png`);
+      const shot = await shoot(rp, rn, status, file);
+      results.push(entry({ ...ident, finalUrl: rp.url(), environment: await captureEnvironment(browser, rp) }, shot, file,
+        { role: "repeat", repeatIndex: r }));
+    } catch (error) {
+      results.push({ ...ident, role: "repeat", repeatIndex: r, error: error.message, timestamp: new Date().toISOString() });
+    } finally {
+      await rp.close().catch(() => {});
+    }
+  }
+  return links;
+}
+
+async function crawlPage(browser, rawUrl, depth = 0) {
+  if (captured >= config.screenshotLimit || depth > config.maxDepth) return;
+  let normUrl;
+  try { normUrl = normalizeUrl(rawUrl); } catch { return; }
+  if (visited.has(normUrl)) return;
+  visited.add(normUrl);
+  console.log(`Visiting (depth ${depth}): ${rawUrl}`);
+  const links = await capturePage(browser, rawUrl, normUrl, config.stateLabel, depth);
+  for (const link of links) {
+    if (captured >= config.screenshotLimit) break;
+    await crawlPage(browser, link, depth + 1);
+  }
+}
+
+/** URL-list mode: capture exactly the listed states, each with its own declared label; no link following. */
+export function readUrlList(text) {
+  const list = JSON.parse(text);
+  if (!Array.isArray(list) || !list.length) throw new Error("URL list must be a nonempty JSON array");
+  return list.map((item, i) => {
+    const it = typeof item === "string" ? { url: item } : item;
+    if (!it || typeof it.url !== "string") throw new Error(`URL list item ${i} needs a url`);
+    const label = it.stateLabel ?? config.stateLabel;
+    if (!validLabel(label)) throw new Error(`URL list item ${i}: invalid stateLabel ${label}`);
+    return { url: it.url, normalizedUrl: normalizeUrl(it.url), stateLabel: label };
+  });
 }
 
 async function main() {
   await fs.ensureDir(imgDir);
   if (config.savePdf) await fs.ensureDir(pdfDir);
-  console.log(`Starting crawl of ${config.startUrl} -> ${baseDir}\n`);
+  const list = config.urlsFile ? readUrlList(await fs.readFile(config.urlsFile, "utf-8")) : null;
+  console.log(`Starting ${list ? `${list.length} listed states` : `crawl of ${config.startUrl}`} with ${config.browser} -> ${baseDir}\n`);
+  // Puppeteer 22 selects Firefox with product + WebDriver BiDi; an unknown option is silently ignored,
+  // so the launched browser is checked instead of trusted.
   const browser = await puppeteer.launch({
+    ...(config.browser === "firefox" ? { product: "firefox", protocol: "webDriverBiDi" } : { product: "chrome" }),
     headless: config.headless ?? true,
     defaultViewport: config.viewport,
-    args: ["--no-sandbox", "--disable-setuid-sandbox"],
+    args: config.browser === "chrome" ? ["--no-sandbox", "--disable-setuid-sandbox"] : [],
   });
+  const launched = (await browser.version()).toLowerCase();
+  if (!launched.includes(config.browser)) {
+    await browser.close();
+    throw new Error(`Requested ${config.browser} but launched ${launched}`);
+  }
   try {
-    await crawlPage(browser, config.startUrl);
+    if (list) {
+      const seen = new Set();
+      for (const item of list) {
+        const key = `${item.normalizedUrl}\n${item.stateLabel}`;
+        if (seen.has(key)) throw new Error(`duplicate state in URL list: ${item.url} (${item.stateLabel})`);
+        seen.add(key);
+        console.log(`Capturing ${item.url} [${item.stateLabel}]`);
+        await capturePage(browser, item.url, item.normalizedUrl, item.stateLabel, 0);
+      }
+    } else {
+      await crawlPage(browser, config.startUrl);
+    }
   } finally {
     await browser.close();
   }
   const summaryPath = path.join(baseDir, "summary.json");
   await fs.writeJson(summaryPath, results, { spaces: 2 });
-  console.log(`\nCaptured ${captured} pages. Manifest: ${summaryPath}`);
+  console.log(`\nCaptured ${captured} pages (${results.length} manifest entries). Manifest: ${summaryPath}`);
 }
 
 if (process.argv[1] && process.argv[1].endsWith("index.js")) {

@@ -1,0 +1,16 @@
+cff-version: 1.2.0
+message: "If you use AutoVisQA or its evidence audit, please cite the conference paper below."
+title: "AutoVisQA: evidence validation for automated visual regression testing"
+type: software
+authors:
+  - family-names: Hasan
+    given-names: Tanvir
+preferred-citation:
+  type: conference-paper
+  title: "When Screenshot Diffing Lies: Detecting Invalid Evidence in Automated Visual Regression Testing"
+  authors:
+    - family-names: Hasan
+      given-names: Tanvir
+  conference:
+    name: "29th International Conference on Computer and Information Technology (IEEE ICCIT 2026)"
+  year: 2026
