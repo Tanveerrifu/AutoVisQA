@@ -92,6 +92,45 @@ See [Typical workflow](#typical-workflow) below (crawler v4 + diff back-end v5 +
 
 ## New in v2: evidence-aware tooling
 
+### Journal upgrade: explicit evidence audit
+
+New work can use `python -m evl audit` for explicit verification states. It preserves failed
+attempts and ambiguous identities, validates record fields and provenance, and reports which
+checks ran. Metadata signals produce suspicion; missing evidence is never called fully verified.
+The updated v5 backend emits a versioned comparison contract, including the actual backend version.
+
+```bash
+python -m evl audit --ref results/reference-session --cur results/current-session \
+  --records results/visual_diffs_v5/run/visual_diff_summary.json \
+  --out audit.json --require-complete
+```
+
+`--require-complete` blocks unresolved, suspect, inconsistent and empty runs. Use
+`--fail-on-inconsistent` to block only confirmed inconsistencies. Exit codes are 0 for policy
+success, 1 for policy failure, and 2 for input/IO errors. A consistent record does not prove that
+the intended page state was captured or that the page has no regression.
+
+For capture-time evidence, crawl with the updated `crawler/index.js` (it records a versioned
+route identity, a declared state label, readiness measurements and the browser environment) and add
+`--require-capture-evidence` to make those checks part of completeness. Sessions captured before this
+change stay auditable without the flag; with it they are reported as unverified, not failed.
+
+### Benchmark, experiments and journal-preparation material
+
+`python -m benchmark.build`, `python -m experiments.run` and `python -m experiments.tables` build a
+seeded synthetic benchmark with verified fault injection and regenerate every result table from raw rows
+(see [docs/BENCHMARK.md](docs/BENCHMARK.md)). These results are synthetic and show mechanisms, not
+real-world rates. `paper/` holds the research plan, claim-to-evidence map and natural-cohort protocol, and
+[docs/IDEA_AA_CALIBRATED_VALIDITY.md](docs/IDEA_AA_CALIBRATED_VALIDITY.md) describes a new idea with its
+first (negative) prototype result. The work is **not** submission-ready; see `paper/SUBMISSION_READINESS.md`.
+
+The existing `validate` command and paper scripts retain their historical semantics. Old v5
+records need regeneration to carry the new contract; do not relabel them without reproducing them.
+See the [contract and limitations](docs/EVIDENCE_CONTRACT.md),
+[full build prompt](JOURNAL_BUILD_PROMPT.md), and [implementation status](IMPLEMENTATION_STATUS.md).
+
+### Existing tools and pilot compatibility
+
 The study found two defects in the original pipeline (filename collisions and records attached to the
 wrong session pair). The repository now ships fixed tools. The originals are kept unchanged so the
 paper stays reproducible.
