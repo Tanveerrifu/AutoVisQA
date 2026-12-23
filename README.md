@@ -278,7 +278,7 @@ at capture time. Novelty is not claimed before a literature review. Details:
 ```bash
 (cd analysis && npm install)
 (cd crawler && npm install)                                   # Puppeteer Chrome
-(cd crawler && npx puppeteer browsers install firefox)        # only for BROWSER=firefox
+(cd crawler && npx puppeteer browsers install firefox@stable) # only for BROWSER=firefox
 (cd baselines/playwright && npm install && npx playwright install chromium firefox)   # baseline only
 pip install -r requirements.txt
 ```
